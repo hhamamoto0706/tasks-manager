@@ -130,11 +130,72 @@
     li.task:nth-child(4){ animation-delay:0.21s; }
   }
   @keyframes pop-in{ from{ opacity:0; transform:scale(0.9) rotate(0deg); } }
+
+  .yt-btn{
+    position:fixed; top:14px; left:14px; width:42px; height:42px; border-radius:50%;
+    border:3px solid var(--ink); background:var(--mint); color:#fff; font-size:18px;
+    display:flex; align-items:center; justify-content:center; cursor:pointer;
+    box-shadow:0 4px 0 rgba(36,38,43,0.25); z-index:10;
+  }
+  .yt-btn:active{ transform:translateY(2px); box-shadow:0 2px 0 rgba(36,38,43,0.25); }
+
+  .yt-overlay{
+    position:fixed; inset:0; background:rgba(36,38,43,0.55); z-index:30;
+    display:none; align-items:flex-start; justify-content:center; padding:20px 14px; overflow-y:auto;
+  }
+  .yt-overlay.open{ display:flex; }
+  .yt-modal{
+    background:var(--card); border:4px solid var(--ink); border-radius:20px;
+    padding:20px; width:100%; max-width:520px; margin:24px 0 40px;
+    box-shadow:0 10px 0 rgba(36,38,43,0.15);
+  }
+  .yt-modal h2{ font-size:17px; margin:0 0 6px; }
+  .yt-modal .yt-sub{ font-size:12.5px; color:#5b5f6b; margin:0 0 14px; line-height:1.7; }
+  .yt-modal input[type=text]{
+    width:100%; padding:12px 14px; border:3px solid var(--ink); border-radius:12px;
+    font-size:14px; margin-bottom:10px; background:#FFFDF7; font-family:inherit;
+  }
+  .yt-row{ display:flex; gap:8px; flex-wrap:wrap; }
+  .yt-btn-action{
+    background:var(--orange); color:#fff; border:3px solid var(--ink); border-radius:14px;
+    padding:10px 16px; font-size:13.5px; font-weight:800; cursor:pointer;
+    box-shadow:0 4px 0 rgba(36,38,43,0.25);
+  }
+  .yt-btn-action:active{ transform:translateY(2px); box-shadow:0 2px 0 rgba(36,38,43,0.25); }
+  .yt-btn-action:disabled{ opacity:0.5; cursor:default; }
+  .yt-btn-copy{ background:var(--blue); }
+  .yt-btn-close{ background:#fff; color:var(--ink); }
+  .yt-status{ font-size:12.5px; font-weight:700; color:#5b5f6b; min-height:18px; margin:10px 0 8px; }
+  .yt-status.error{ color:#B23A2E; }
+  .yt-status.ok{ color:var(--mint); }
+  textarea#ytResult{
+    width:100%; min-height:220px; padding:12px 14px; border:3px solid var(--ink); border-radius:12px;
+    font-size:13.5px; line-height:1.75; font-family:inherit; background:#FFFDF7; resize:vertical;
+    margin-bottom:12px;
+  }
 </style>
 </head>
 <body>
   <button class="refresh-btn" id="refreshBtn" title="最新の状態に更新" aria-label="最新の状態に更新">↻</button>
+  <button class="yt-btn" id="ytOpenBtn" title="YouTube文字起こし" aria-label="YouTube文字起こし">🎬</button>
   <div class="page" id="page"></div>
+
+  <div class="yt-overlay" id="ytOverlay">
+    <div class="yt-modal">
+      <h2>🎬 YouTube文字起こし</h2>
+      <p class="yt-sub">動画のURLを貼り付けて取得。字幕(自動生成含む)がある動画のみ対応。うまく取れない場合は、YouTube側の字幕から本文を下の欄に直接貼り付けてもコピーは使える。</p>
+      <input type="text" id="ytUrlInput" inputmode="url" autocapitalize="off" autocorrect="off" placeholder="https://www.youtube.com/watch?v=...">
+      <div class="yt-row">
+        <button class="yt-btn-action" id="ytFetchBtn">文字起こしを取得</button>
+      </div>
+      <div class="yt-status" id="ytStatus"></div>
+      <textarea id="ytResult" placeholder="ここに文字起こし結果が表示される(または直接貼り付けてもOK)"></textarea>
+      <div class="yt-row">
+        <button class="yt-btn-action yt-btn-copy" id="ytCopyBtn">コピー</button>
+        <button class="yt-btn-action yt-btn-close" id="ytCloseBtn">閉じる</button>
+      </div>
+    </div>
+  </div>
 
 <script>
 const NOTICE_WINDOW_DAYS = 5;
@@ -425,6 +486,209 @@ function loadAndRender(){
 
 document.getElementById('refreshBtn').addEventListener('click', loadAndRender);
 loadAndRender();
+
+/* ---------- YouTube文字起こし ---------- */
+const YT_PROXY_BUILDERS = [
+  url => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+  url => `https://corsproxy.io/?url=${encodeURIComponent(url)}`
+];
+
+function extractYoutubeId(raw){
+  if(!raw) return null;
+  const s = raw.trim();
+  let m = s.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+  if(m) return m[1];
+  m = s.match(/youtu\.be\/([a-zA-Z0-9_-]{11})/);
+  if(m) return m[1];
+  m = s.match(/youtube\.com\/(?:shorts|embed|live)\/([a-zA-Z0-9_-]{11})/);
+  if(m) return m[1];
+  if(/^[a-zA-Z0-9_-]{11}$/.test(s)) return s;
+  return null;
+}
+
+async function fetchViaProxies(url){
+  let lastErr;
+  for(const build of YT_PROXY_BUILDERS){
+    try{
+      const res = await fetch(build(url), {cache:'no-store'});
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      if(!text) throw new Error('空の応答');
+      return text;
+    } catch(e){ lastErr = e; }
+  }
+  throw lastErr || new Error('取得に失敗した');
+}
+
+// ytInitialPlayerResponse = {...}; の {...} 部分を、波かっこの対応を数えて
+// 正確に切り出す(単純な非貪欲正規表現だとネストしたJSONの途中で切れるため)
+function extractBalancedJson(text, startIndex){
+  let depth = 0, inString = false, quoteChar = '', escaped = false;
+  for(let i = startIndex; i < text.length; i++){
+    const ch = text[i];
+    if(inString){
+      if(escaped) escaped = false;
+      else if(ch === '\\') escaped = true;
+      else if(ch === quoteChar) inString = false;
+    } else {
+      if(ch === '"' || ch === "'"){ inString = true; quoteChar = ch; }
+      else if(ch === '{'){ depth++; }
+      else if(ch === '}'){
+        depth--;
+        if(depth === 0) return text.slice(startIndex, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function extractPlayerResponse(html){
+  const idx = html.indexOf('ytInitialPlayerResponse');
+  if(idx === -1) return null;
+  const braceIdx = html.indexOf('{', idx);
+  if(braceIdx === -1) return null;
+  const jsonStr = extractBalancedJson(html, braceIdx);
+  if(!jsonStr) return null;
+  try{ return JSON.parse(jsonStr); } catch(e){ return null; }
+}
+
+function pickCaptionTrack(tracks){
+  if(!tracks || !tracks.length) return null;
+  const byLang = code => tracks.find(t => t.languageCode === code);
+  return byLang('ja') || byLang('ja-JP') || tracks.find(t => t.kind !== 'asr') || tracks[0];
+}
+
+function decodeEntities(str){
+  const d = document.createElement('div');
+  d.innerHTML = str;
+  return d.textContent;
+}
+
+async function fetchYoutubeTranscript(videoId){
+  const watchUrl = `https://www.youtube.com/watch?v=${videoId}&hl=ja`;
+  const html = await fetchViaProxies(watchUrl);
+  const playerResponse = extractPlayerResponse(html);
+  if(!playerResponse) throw new Error('動画情報を解析できなかった(非公開・年齢制限などの可能性)');
+
+  const tracks = playerResponse.captions &&
+    playerResponse.captions.playerCaptionsTracklistRenderer &&
+    playerResponse.captions.playerCaptionsTracklistRenderer.captionTracks;
+  const track = pickCaptionTrack(tracks);
+  if(!track) throw new Error('この動画には字幕(自動生成含む)が見つからなかった');
+
+  const capText = await fetchViaProxies(track.baseUrl + '&fmt=json3');
+  let capJson;
+  try{ capJson = JSON.parse(capText); } catch(e){ throw new Error('字幕データの解析に失敗した'); }
+
+  const lines = [];
+  for(const ev of (capJson.events || [])){
+    if(!ev.segs) continue;
+    const line = decodeEntities(ev.segs.map(s => s.utf8 || '').join('')).replace(/\n/g, ' ').trim();
+    if(line) lines.push(line);
+  }
+  const text = lines.join('\n').trim();
+  if(!text) throw new Error('字幕テキストが空だった');
+  return text;
+}
+
+// コピー本体。Clipboard APIをまず試し、非対応/失敗時はiOS Safariでも
+// 動く execCommand フォールバックへ。どちらもユーザー操作(クリック)の
+// 呼び出しスタック内で同期的に開始するのが重要(非同期処理を挟むと
+// iOSでは権限が失われてコピーできなくなる)。
+function copyTextFallback(text){
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.top = '0';
+  ta.style.left = '0';
+  ta.style.width = '1px';
+  ta.style.height = '1px';
+  ta.style.padding = '0';
+  ta.style.border = 'none';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+
+  const selection = document.getSelection();
+  const originalRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent);
+
+  if(isIOS){
+    const range = document.createRange();
+    range.selectNodeContents(ta);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    ta.setSelectionRange(0, text.length);
+  } else {
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+  }
+
+  let ok = false;
+  try{ ok = document.execCommand('copy'); } catch(e){ ok = false; }
+
+  document.body.removeChild(ta);
+  if(originalRange && selection){
+    selection.removeAllRanges();
+    selection.addRange(originalRange);
+  }
+  return ok;
+}
+
+function copyTextRobust(text){
+  if(navigator.clipboard && window.isSecureContext){
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => copyTextFallback(text));
+  }
+  return Promise.resolve(copyTextFallback(text));
+}
+
+const ytOpenBtn = document.getElementById('ytOpenBtn');
+const ytOverlay = document.getElementById('ytOverlay');
+const ytCloseBtn = document.getElementById('ytCloseBtn');
+const ytFetchBtn = document.getElementById('ytFetchBtn');
+const ytCopyBtn = document.getElementById('ytCopyBtn');
+const ytUrlInput = document.getElementById('ytUrlInput');
+const ytResult = document.getElementById('ytResult');
+const ytStatus = document.getElementById('ytStatus');
+
+function setYtStatus(msg, type){
+  ytStatus.textContent = msg || '';
+  ytStatus.className = 'yt-status' + (type ? ' ' + type : '');
+}
+
+ytOpenBtn.addEventListener('click', () => { ytOverlay.classList.add('open'); });
+ytCloseBtn.addEventListener('click', () => { ytOverlay.classList.remove('open'); });
+ytOverlay.addEventListener('click', (e) => { if(e.target === ytOverlay) ytOverlay.classList.remove('open'); });
+
+ytFetchBtn.addEventListener('click', async () => {
+  const id = extractYoutubeId(ytUrlInput.value);
+  if(!id){
+    setYtStatus('YouTubeのURL(または動画ID)を正しく入力してくれ', 'error');
+    return;
+  }
+  ytFetchBtn.disabled = true;
+  setYtStatus('取得中…');
+  try{
+    const text = await fetchYoutubeTranscript(id);
+    ytResult.value = text;
+    setYtStatus(`取得できた(${text.length}文字)。下の「コピー」を押せ。`, 'ok');
+  } catch(e){
+    setYtStatus((e && e.message ? e.message : '取得に失敗した') + '。YouTube側の字幕表示から本文を下の欄に直接貼り付けてもコピーは使える。', 'error');
+  } finally {
+    ytFetchBtn.disabled = false;
+  }
+});
+
+ytCopyBtn.addEventListener('click', () => {
+  const text = ytResult.value;
+  if(!text){
+    setYtStatus('コピーする文字起こしがまだない', 'error');
+    return;
+  }
+  copyTextRobust(text).then(ok => {
+    setYtStatus(ok ? 'コピーした！' : 'コピーに失敗した。本文を長押しして選択→コピーを試してくれ', ok ? 'ok' : 'error');
+  });
+});
 </script>
 </body>
 </html>
